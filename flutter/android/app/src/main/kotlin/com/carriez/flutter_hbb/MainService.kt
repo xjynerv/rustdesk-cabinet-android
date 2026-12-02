@@ -226,6 +226,7 @@ class MainService : Service() {
     private val sendVP9Thread = Executors.newSingleThreadExecutor()
     private var videoEncoder: MediaCodec? = null
     private var imageReader: ImageReader? = null
+    @Volatile private var captureGeometry = CaptureGeometry(1, 1, 1, 1, 0)
     private var virtualDisplay: VirtualDisplay? = null
 
     // audio
@@ -305,6 +306,8 @@ class MainService : Service() {
             h = max
         }
         Log.d(logTag,"updateScreenInfo:w:$w,h:$h")
+        val logicalWidth = w
+        val logicalHeight = h
         var scale = 1
         if (w != 0 && h != 0) {
             if (isHalfScale == true && (w > MAX_SCREEN_SIZE || h > MAX_SCREEN_SIZE)) {
@@ -313,7 +316,13 @@ class MainService : Service() {
                 h /= scale
                 dpi /= scale
             }
-            if (SCREEN_INFO.width != w) {
+            @Suppress("DEPRECATION")
+            val geometry = CaptureHardwareProbe.detect(logicalWidth, logicalHeight, w, h, windowManager.defaultDisplay.rotation)
+            val changed = SCREEN_INFO.width != w || SCREEN_INFO.height != h ||
+                SCREEN_INFO.scale != scale || SCREEN_INFO.dpi != dpi || captureGeometry != geometry
+            captureGeometry = geometry
+            RemoteScreenGeometry.current = geometry
+            if (changed) {
                 SCREEN_INFO.width = w
                 SCREEN_INFO.height = h
                 SCREEN_INFO.scale = scale
@@ -393,10 +402,16 @@ class MainService : Service() {
             null
         } else {
             Log.d(logTag, "ImageReader.newInstance:INFO:$SCREEN_INFO")
+            val geometry = captureGeometry
+            val transformer = RgbaFrameTransformer(geometry)
+            var frameCount = 0L
+            var transformNanos = 0L
+            var logTime = SystemClock.elapsedRealtime()
+            var lastFrameNanos = 0L
             imageReader =
                 ImageReader.newInstance(
-                    SCREEN_INFO.width,
-                    SCREEN_INFO.height,
+                    geometry.captureWidth,
+                    geometry.captureHeight,
                     PixelFormat.RGBA_8888,
                     4
                 ).apply {
@@ -404,13 +419,28 @@ class MainService : Service() {
                         try {
                             // If not call acquireLatestImage, listener will not be called again
                             imageReader.acquireLatestImage().use { image ->
-                                if (image == null || !isStart) return@setOnImageAvailableListener
+                                if (image == null || !isStart || captureGeometry != geometry) return@setOnImageAvailableListener
                                 val planes = image.planes
-                                val buffer = planes[0].buffer
-                                buffer.rewind()
+                                val start = System.nanoTime()
+                                // 屏幕可能以 60Hz 回调；旋转路径最多处理 30fps，丢旧帧，不堆积延迟。
+                                if (geometry.clockwiseTurns != 0 && start - lastFrameNanos < 1_000_000_000L / VIDEO_KEY_FRAME_RATE) {
+                                    return@setOnImageAvailableListener
+                                }
+                                lastFrameNanos = start
+                                val buffer = transformer.transform(planes[0].buffer, planes[0].rowStride, planes[0].pixelStride)
+                                transformNanos += System.nanoTime() - start
                                 FFI.onVideoFrameUpdate(buffer)
+                                frameCount++
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - logTime >= 10000) {
+                                    Log.i("CABINET_FRAME", "frames=$frameCount elapsedMs=${now-logTime} transformAvgUs=${transformNanos / frameCount / 1000}")
+                                    frameCount = 0
+                                    transformNanos = 0
+                                    logTime = now
+                                }
                             }
-                        } catch (ignored: java.lang.Exception) {
+                        } catch (e: java.lang.Exception) {
+                            Log.e("CABINET_FRAME", "采集帧转换失败", e)
                         }
                     }, serviceHandler)
                 }
@@ -735,13 +765,13 @@ class MainService : Service() {
         return try {
             val existingDisplay = virtualDisplay
             if (existingDisplay != null) {
-                existingDisplay.resize(SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi)
+                existingDisplay.resize(captureGeometry.captureWidth, captureGeometry.captureHeight, SCREEN_INFO.dpi)
                 existingDisplay.setSurface(s)
                 true
             } else {
                 val display = mp.createVirtualDisplay(
                     "RustDeskVD",
-                    SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    captureGeometry.captureWidth, captureGeometry.captureHeight, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     s, null, null
                 )
                 if (display == null) {

@@ -1,0 +1,6 @@
+# 下载缓存、中间文件和 APK 都不是源代码。
+/.work/
+/out/
+/__pycache__/
+/evidence/
+/signing/

@@ -1,0 +1,130 @@
+name: Build Cabinet Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'APK 版本（例如 1.5.3-cabinet.1）'
+        required: true
+        default: '1.5.3-cabinet.1'
+        type: string
+      version_code:
+        description: 'Android versionCode（例如 7101）'
+        required: true
+        default: '7101'
+        type: string
+  push:
+    tags: ['cabinet-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cabinet-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/cabinet-1.5.3' || startsWith(github.ref, 'refs/tags/cabinet-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 校验 APK 版本与标签
+        id: metadata
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+        run: python3 cabinet/build_android.py metadata
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/cabinet-flutter
+            ~/.pub-cache
+            cabinet/.work/cache
+          key: cabinet-android-v1-${{ runner.os }}-3.24.5-${{ hashFiles('flutter/pubspec.lock', 'cabinet/build_android.py') }}
+      - name: 准备固定版本 Flutter 和 Android SDK
+        env:
+          FLUTTER_ROOT: ${{ runner.temp }}/cabinet-flutter
+        run: |
+          if [[ ! -d "$FLUTTER_ROOT/.git" ]]; then
+            git clone --quiet --depth 1 --branch 3.24.5 https://github.com/flutter/flutter.git "$FLUTTER_ROOT"
+          fi
+          test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = dec2ee5c1f98f8e84a7d5380c05eb8a3d0a81668
+          missing=()
+          for api in 31 32 33 34 36; do
+            if [[ ! -f "$ANDROID_HOME/platforms/android-$api/android.jar" ]]; then
+              missing+=("platforms;android-$api")
+            fi
+          done
+          for tools in 35.0.0 36.0.0; do
+            if [[ ! -x "$ANDROID_HOME/build-tools/$tools/apksigner" ]]; then
+              missing+=("build-tools;$tools")
+            fi
+          done
+          if (( ${#missing[@]} )); then sdkmanager "${missing[@]}"; fi
+      - name: 运行 JUnit 并构建未签名 APK
+        env:
+          FLUTTER_ROOT: ${{ runner.temp }}/cabinet-flutter
+          APK_VERSION: ${{ steps.metadata.outputs.version }}
+          APK_VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
+        run: python3 cabinet/build_android.py build --version "$APK_VERSION" --version-code "$APK_VERSION_CODE"
+      - name: 正式签名并校验证书（未配齐时保留未签名包）
+        id: signing
+        env:
+          APK_VERSION: ${{ steps.metadata.outputs.version }}
+          APK_VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
+          CABINET_KEYSTORE_BASE64: ${{ secrets.CABINET_KEYSTORE_BASE64 }}
+          CABINET_KEYSTORE_PASSWORD: ${{ secrets.CABINET_KEYSTORE_PASSWORD }}
+          CABINET_KEY_ALIAS: ${{ secrets.CABINET_KEY_ALIAS }}
+          CABINET_KEY_PASSWORD: ${{ secrets.CABINET_KEY_PASSWORD }}
+        run: python3 cabinet/build_android.py finalize --version "$APK_VERSION" --version-code "$APK_VERSION_CODE"
+      - name: 上传 APK 和 SHA256SUMS
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rustdesk-${{ steps.metadata.outputs.version }}-armv7-${{ steps.signing.outputs.signed == 'true' && 'signed' || 'unsigned' }}
+          path: |
+            cabinet/out/rustdesk-${{ steps.metadata.outputs.version }}-armv7.apk
+            cabinet/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cabinet-')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rustdesk-${{ needs.build.outputs.version }}-armv7-${{ needs.build.outputs.signed == 'true' && 'signed' || 'unsigned' }}
+          path: release-files
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_VERSION: ${{ needs.build.outputs.version }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          (cd release-files && sha256sum --check SHA256SUMS.txt)
+          release_flags=()
+          title="RustDesk $APK_VERSION（柜机 armv7）"
+          notes="正式签名 APK。完整源码和构建脚本见此标签；修改说明见 CABINET-ANDROID.md。"
+          if [[ "$SIGNED" != true ]]; then
+            release_flags=(--prerelease --latest=false)
+            title="$title · 未签名测试包"
+            notes="未配置完整的签名 Secrets。此包未签名，只做构建验证，不可装机。源码见此标签。"
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$title" --notes "$notes" "${release_flags[@]}" \
+            "release-files/rustdesk-$APK_VERSION-armv7.apk" release-files/SHA256SUMS.txt

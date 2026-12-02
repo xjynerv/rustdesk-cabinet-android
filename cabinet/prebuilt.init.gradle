@@ -1,0 +1,13 @@
+// 旧 Flutter 插件各自声明了多套旧 AGP/Kotlin；统一到 1.5.3 根工程选定版本，避免重复下载整套构建工具。
+gradle.beforeProject { project ->
+    project.buildscript.configurations.configureEach {
+        resolutionStrategy.eachDependency { dependency ->
+            if (dependency.requested.group == 'com.android.tools.build' && dependency.requested.name == 'gradle') {
+                dependency.useVersion('8.10.1')
+            }
+            if (dependency.requested.group == 'org.jetbrains.kotlin' && dependency.requested.name == 'kotlin-gradle-plugin') {
+                dependency.useVersion('2.1.21')
+            }
+        }
+    }
+}

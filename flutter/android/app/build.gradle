@@ -8,9 +8,12 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+def cabinetBuild = providers.gradleProperty('cabinetVersion').isPresent()
+def prebuilt = rootProject.file('../../cabinet/.work/prebuilt')
+
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file('key.properties')
-if (keystorePropertiesFile.exists()) {
+if (!cabinetBuild && keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
@@ -60,7 +63,7 @@ String findRustlsPlatformVerifierMavenDir() {
 
 repositories {
     maven {
-        url = findRustlsPlatformVerifierMavenDir()
+        url = cabinetBuild ? new File(prebuilt, 'rustls-maven') : findRustlsPlatformVerifierMavenDir()
         metadataSources.artifact()
     }
 }
@@ -86,11 +89,21 @@ android {
     compileSdkVersion 36
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
+        if (cabinetBuild) {
+            main.assets.srcDirs += new File(prebuilt, 'assets')
+            main.jniLibs.srcDirs += new File(prebuilt, 'jni')
+        }
 
         main.proto.srcDirs += '../../../libs/base/protos'
         main.proto.includes += "message.proto"
     }
 
+    if (cabinetBuild) packagingOptions {
+        jniLibs {
+            pickFirsts += ["lib/armeabi-v7a/libflutter.so"]
+            keepDebugSymbols += ["**/*.so"]
+        }
+    }
     compileOptions {
         coreLibraryDesugaringEnabled true
         targetCompatibility JavaVersion.VERSION_1_8
@@ -102,24 +115,24 @@ android {
         applicationId "com.carriez.flutter_hbb"
         minSdkVersion 22
         targetSdkVersion 36
-        versionCode flutterVersionCode.toInteger()
-        versionName flutterVersionName
+        versionCode cabinetBuild ? providers.gradleProperty('cabinetVersionCode').get().toInteger() : flutterVersionCode.toInteger()
+        versionName cabinetBuild ? providers.gradleProperty('cabinetVersion').get() : flutterVersionName
+        if (cabinetBuild) ndk { abiFilters 'armeabi-v7a' }
     }
 
     signingConfigs {
-      release {
-        keyAlias keystoreProperties['keyAlias']
-        keyPassword keystoreProperties['keyPassword']
-        storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
-        storePassword keystoreProperties['storePassword']
-      }
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+            storePassword keystoreProperties['storePassword']
+        }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig signingConfigs.release
+            // 柜机包先构建未签名 APK，单测通过后再单独签名。
+            signingConfig cabinetBuild ? null : signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules'
         }
     }
@@ -131,10 +144,19 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+    testImplementation 'junit:junit:4.13.2'
     implementation 'com.google.protobuf:protobuf-javalite:3.20.1'
     implementation "androidx.media:media:1.6.0"
     implementation 'com.github.getActivity:XXPermissions:18.5'
     implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("1.9.10") } }
     implementation 'com.caverock:androidsvg-aar:1.4'
     implementation "rustls:rustls-platform-verifier:0.1.1"
+}
+
+// 仅重编 Android/Kotlin。Dart AOT、Flutter 引擎、Rust 原生库和资源均复用已核验的同一官方 APK。
+// 不生成 Rust/Dart 桥接代码，不调用 cargo，不更改官方 Dart 与 native ABI。
+tasks.configureEach { task ->
+    if (cabinetBuild && (task.name.startsWith("compileFlutterBuild") || task.name.startsWith("packLibsflutterBuild"))) {
+        task.enabled = false
+    }
 }

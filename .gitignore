@@ -60,3 +60,14 @@ flutter/web/
 /third_party/libdrmtap/
 # Local git worktrees
 .worktrees/
+
+# 柜机签名和现场资料只留在仓库外。
+*.jks
+*.p12
+*.keystore
+*.pfx
+*.idsig
+/server-lab/
+/evidence/
+/signing/
+/flutter/android/.kotlin/

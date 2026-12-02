@@ -125,8 +125,8 @@ class InputService : AccessibilityService() {
         if (mask == 0 || mask == LEFT_MOVE) {
             val oldX = mouseX
             val oldY = mouseY
-            mouseX = x * SCREEN_INFO.scale
-            mouseY = y * SCREEN_INFO.scale
+            mouseX = RemoteScreenGeometry.x(x)
+            mouseY = RemoteScreenGeometry.y(y)
             if (isWaitingLongPress) {
                 val delta = abs(oldX - mouseX) + abs(oldY - mouseY)
                 Log.d(logTag,"delta:$delta")
@@ -273,21 +273,21 @@ class InputService : AccessibilityService() {
     fun onTouchInput(mask: Int, _x: Int, _y: Int) {
         when (mask) {
             TOUCH_PAN_UPDATE -> {
-                mouseX -= _x * SCREEN_INFO.scale
-                mouseY -= _y * SCREEN_INFO.scale
+                mouseX -= RemoteScreenGeometry.dx(_x)
+                mouseY -= RemoteScreenGeometry.dy(_y)
                 mouseX = max(0, mouseX);
                 mouseY = max(0, mouseY);
                 continueGesture(mouseX, mouseY)
             }
             TOUCH_PAN_START -> {
-                mouseX = max(0, _x) * SCREEN_INFO.scale
-                mouseY = max(0, _y) * SCREEN_INFO.scale
+                mouseX = RemoteScreenGeometry.x(max(0, _x))
+                mouseY = RemoteScreenGeometry.y(max(0, _y))
                 startGesture(mouseX, mouseY)
             }
             TOUCH_PAN_END -> {
                 endGesture(mouseX, mouseY)
-                mouseX = max(0, _x) * SCREEN_INFO.scale
-                mouseY = max(0, _y) * SCREEN_INFO.scale
+                mouseX = RemoteScreenGeometry.x(max(0, _x))
+                mouseY = RemoteScreenGeometry.y(max(0, _y))
             }
             else -> {}
         }
