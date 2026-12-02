@@ -61,6 +61,13 @@ jobs:
             git clone --quiet --depth 1 --branch 3.24.5 https://github.com/flutter/flutter.git "$FLUTTER_ROOT"
           fi
           test "$(git -C "$FLUTTER_ROOT" rev-parse HEAD)" = dec2ee5c1f98f8e84a7d5380c05eb8a3d0a81668
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -w "$ANDROID_HOME" ]]; then
+            export ANDROID_HOME="$RUNNER_TEMP/cabinet-android-sdk"
+          fi
+          mkdir -p "$ANDROID_HOME"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ANDROID_HOME" "$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
           missing=()
           for api in 31 32 33 34 36; do
             if [[ ! -f "$ANDROID_HOME/platforms/android-$api/android.jar" ]]; then
@@ -72,7 +79,28 @@ jobs:
               missing+=("build-tools;$tools")
             fi
           done
-          if (( ${#missing[@]} )); then sdkmanager "${missing[@]}"; fi
+          if (( ${#missing[@]} )); then
+            # Runner 可能安装了命令行工具但没有加到 PATH，优先找 SDK 里的文件。
+            sdkmanager=""
+            for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then sdkmanager="$candidate"; break; fi
+            done
+            if [[ -z "$sdkmanager" ]]; then
+              tools_tmp="$(mktemp -d)"
+              archive="$tools_tmp/cmdline-tools.zip"
+              curl -fLsS --retry 3 --max-time 180 -o "$archive" \
+                https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+              printf '%s  %s\n' 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 "$archive" | sha256sum --check
+              unzip -q "$archive" -d "$tools_tmp"
+              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              mv "$tools_tmp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/cabinet"
+              sdkmanager="$ANDROID_HOME/cmdline-tools/cabinet/bin/sdkmanager"
+            fi
+            if [[ ! -s "$ANDROID_HOME/licenses/android-sdk-license" ]]; then
+              (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+            fi
+            "$sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}"
+          fi
       - name: 运行 JUnit 并构建未签名 APK
         env:
           FLUTTER_ROOT: ${{ runner.temp }}/cabinet-flutter
